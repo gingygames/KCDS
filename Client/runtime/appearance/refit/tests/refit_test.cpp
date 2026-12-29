@@ -195,6 +195,28 @@ KCD2S_TEST(refit, a_piece_follows_the_smaller_body) {
   KCD2S_CHECK(std::fabs(mean_radius(fitted) - 0.18f) < 0.01f);
 }
 
+KCD2S_TEST(refit, a_piece_is_written_where_her_joints_rest) {
+  // Her only joint rests 10 cm lower than his; her body has his shape around it.
+  const SkinFile his = sphere(0.20f, 24, 48);
+  const SkinFile piece = sphere(0.23f, 12, 24);
+  std::vector<Joint> her_joints = his.joints;
+  her_joints[0].bind[11] = -0.1f;
+  std::vector<float> her_body = his.positions;
+  for (std::size_t at = 2; at < her_body.size(); at += 3) {
+    her_body[at] -= 0.1f;
+  }
+  BodyField field;
+  KCD2S_CHECK(field.build(his, her_joints, her_body));
+  const std::vector<float> fitted = fit(piece, carry(piece.joints, her_joints), field);
+  KCD2S_CHECK(fitted.size() == piece.positions.size());
+  // The whole piece comes down with the joint, and keeps its shape.
+  for (std::size_t at = 0; at < fitted.size(); at += 3) {
+    KCD2S_CHECK(std::fabs(fitted[at] - piece.positions[at]) < 0.005f);
+    KCD2S_CHECK(std::fabs(fitted[at + 1] - piece.positions[at + 1]) < 0.005f);
+    KCD2S_CHECK(std::fabs(fitted[at + 2] - (piece.positions[at + 2] - 0.1f)) < 0.005f);
+  }
+}
+
 KCD2S_TEST(refit, far_from_the_body_nothing_moves) {
   const SkinFile his = sphere(0.20f, 16, 32);
   const SkinFile hers_body = sphere(0.15f, 16, 32);

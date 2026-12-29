@@ -1,18 +1,21 @@
 // A man's piece fitted to a woman's body with math: the piece changes, not her body or skeleton.
 //
-// The engine skins a piece with the piece's own bind pose, so on her skeleton each of its vertices
-// follows her joints rigidly (carry(): her bind times the inverse of the piece's bind, per joint; a
-// joint of the piece her skeleton lacks, as a strap or a pouch, follows its nearest ancestor she
-// has). That fits her bone lengths but keeps the man's volume: a gambeson stood a few centimetres
-// off her waist and her chest pushed through it.
+// The engine draws a worn piece with the rest pose of the body's own skeleton: a joint that stands
+// as it does at rest moves nothing, and the bind pose kept in the piece is not used. A man's piece
+// on a woman therefore keeps his shoulders, sleeves and collar where they were on him, although her
+// joints lie elsewhere. carry() gives for each joint of the piece the way from its place on him to
+// its place on her (her bind times the inverse of the piece's bind; a joint of the piece her
+// skeleton lacks, as a strap or a pouch, follows its nearest ancestor she has). That fits her bone
+// lengths but keeps the man's volume: a gambeson stood a few centimetres off her waist and her
+// chest pushed through it.
 //
 // BodyField measures the difference of the two bodies. The male body, carried onto her skeleton the
 // same way, is moved along each vertex's normal onto her body (the nearest of her vertices in a
-// thin tube around the normal); the moves are smoothed over neighbours. fit() then moves each
-// vertex of a piece by the mean move of the nearest carried male body vertices, fading out away
-// from the body, and writes it back in the piece's own bind space, so the engine's skinning puts
-// it on her body. Every piece takes the same field, so layers (a gambeson under a brigandine) keep
-// their order.
+// thin tube around the normal); the moves are smoothed over neighbours. fit() carries each vertex
+// of a piece onto her skeleton, then moves it by the mean move of the nearest carried male body
+// vertices, fading out away from the body. The result is where the vertex lies on her at rest, the
+// space the engine reads it in. Every piece takes the same field, so layers (a gambeson under a
+// brigandine) keep their order.
 #pragma once
 
 #include <array>
@@ -78,7 +81,7 @@ class BodyField {
   std::unordered_map<Cell, std::vector<std::size_t>, CellHash> grid_;
 };
 
-// The piece's positions moved onto her body: `piece` read from its .skin, `carried` from carry()
+// The piece's positions on her body at rest: `piece` read from its .skin, `carried` from carry()
 // for its joints. Empty when the piece has no mesh.
 std::vector<float> fit(const SkinFile& piece, const std::vector<Matrix34>& carried,
                        const BodyField& field);

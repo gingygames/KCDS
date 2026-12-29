@@ -347,17 +347,8 @@ std::vector<float> fit(const SkinFile& piece, const std::vector<Matrix34>& carri
     const Matrix34 joint = blended(piece.influences[vertex], carried);
     const Vec3 on_her = apply(joint, &piece.positions[vertex * 3]);
     const Vec3 move = field.move_at(on_her);
-    if (move[0] == 0.0f && move[1] == 0.0f && move[2] == 0.0f) {
-      continue;
-    }
-    // The move in the piece's own bind space: the engine's skinning turns it back into `move`.
-    std::array<float, 9> back{};
-    if (!invert_linear(joint, back)) {
-      continue;
-    }
-    for (int row = 0; row < 3; ++row) {
-      out[vertex * 3 + row] +=
-          back[row * 3] * move[0] + back[row * 3 + 1] * move[1] + back[row * 3 + 2] * move[2];
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      out[vertex * 3 + axis] = on_her[axis] + move[axis];
     }
   }
   return out;

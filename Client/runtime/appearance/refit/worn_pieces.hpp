@@ -4,18 +4,20 @@
 // A piece is a clothing component (C_Clothing, clothing@entitymodule@wh): its file path (a
 // CryString at + 32, under Objects/characters/), its gender (+ 24, set when + 25: 1 male) and its
 // elements (a vector of shared_ptr at + 80). A skin element (C_SkinElement, 56 bytes) holds its
-// equipment part (+ 8: 1 head, 2 torso, 3 arms, 4 hands, 5 legs, 6 feet, 11 waist, 12 belt), its
-// model and material (each an optional CryString: the string at + 24 / + 40, set when + 32 / + 48
-// is). The game draws the file "Objects/characters/" + file path + model.
+// equipment part (+ 8: 1 head, 2 torso, 3 arms, 4 hands, 5 legs, 6 feet, 10 neck, 11 waist, 12
+// belt), its model and material (each an optional CryString: the string at + 24 / + 40, set when
+// + 32 / + 48 is). A cloth element (C_VClothElement, 216 bytes: a coat's skirts) starts the same
+// and names the mesh it is simulated with (+ 56, set when + 64), another skin beside the first. The
+// game draws the file "Objects/characters/" + file path + model.
 //
 // On a body of the other gender a piece is put on as a copy of its own (the component's clone,
-// vtable slot 1) whose body-part skins are copies of the originals' elements with a model of their
-// own beside the original file: kcds_female_<name>.skin on a woman and kcds_male_<name>.skin on a
-// man, the original moved onto that body. Those files are written once as small packs in
-// %TEMP%\kcds-characters\refit (kept for the next start) and mounted as the female skeleton's pack
-// is. The copies are kept for the rest of the game; the gender the piece was made for still wears
-// the piece itself. Head pieces, and any piece whose skin cannot be read or fitted, stay as they
-// are.
+// vtable slot 1) whose body-part skins and cloths are copies of the originals' elements with a
+// model of their own beside the original file: kcds_female_<name>.skin on a woman and
+// kcds_male_<name>.skin on a man, the original moved onto that body. Those files are written once
+// as small packs in %TEMP%\kcds-characters\refit (kept for the next start) and mounted as the
+// female skeleton's pack is. The copies are kept for the rest of the game; the gender the piece was
+// made for still wears the piece itself. Head pieces, and any piece whose skin cannot be read or
+// fitted, stay as they are.
 //
 // Engine thread only.
 #pragma once

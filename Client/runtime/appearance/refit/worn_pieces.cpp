@@ -25,6 +25,9 @@ namespace {
 
 constexpr char kClothingType[] = ".?AVC_Clothing@clothing@entitymodule@wh@@";
 constexpr char kSkinElementType[] = ".?AVC_SkinElement@clothing@entitymodule@wh@@";
+constexpr char kClothElementType[] = ".?AVC_VClothElement@clothing@entitymodule@wh@@";
+constexpr char kClothCountType[] =
+    ".?AV?$_Ref_count@VC_VClothElement@clothing@entitymodule@wh@@@std@@";
 constexpr char kSkinCountType[] =
     ".?AV?$_Ref_count@VC_SkinElement@clothing@entitymodule@wh@@@std@@";
 
@@ -42,11 +45,18 @@ constexpr std::size_t kModel = 24;
 constexpr std::size_t kModelSet = 32;
 constexpr std::size_t kMaterial = 40;
 constexpr std::size_t kMaterialSet = 48;
-// std::_Ref_count<C_SkinElement>: its vtable, uses, weak uses, the element.
+// C_VClothElement: the same as far as its material, then its own.
+constexpr std::size_t kClothElementSize = 216;
+constexpr std::size_t kSimulation = 56;
+constexpr std::size_t kSimulationSet = 64;
+constexpr std::size_t kBlendJoint = 192;
+constexpr std::size_t kBlendJointSet = 200;
+// std::_Ref_count of either element: its vtable, uses, weak uses, the element.
 constexpr std::size_t kCountSize = 24;
 
-// The parts refitted: torso, arms, hands, legs, feet, waist, belt (equipment_part.xml).
-constexpr std::uint32_t kBodyParts[] = {2, 3, 4, 5, 6, 11, 12};
+// The parts refitted: torso, arms, hands, legs, feet, neck (hoods and collars), waist, belt
+// (equipment_part.xml).
+constexpr std::uint32_t kBodyParts[] = {2, 3, 4, 5, 6, 10, 11, 12};
 
 constexpr char kCharacters[] = "Objects/characters/";
 constexpr char kMaleBody[] = "Objects/characters/humans/male/body/male_body.skin";
@@ -70,6 +80,8 @@ Logger log_line = nullptr;
 const void* clothing_vtable = nullptr;
 const void* skin_element_vtable = nullptr;
 const void* skin_count_vtable = nullptr;
+const void* cloth_element_vtable = nullptr;
+const void* cloth_count_vtable = nullptr;
 void* pak = nullptr;
 std::string binding_root;
 
@@ -253,23 +265,41 @@ bool body_part(std::uint32_t part) {
   return false;
 }
 
-// A copy of a skin element with `model` as its model, held by a shared_ptr of its own (the two
-// pointers in `shared`). Its strings are its own: nothing of the original is released.
-bool copy_skin_element(const std::uint8_t* original, const std::string& model, void* shared[2]) {
-  auto* element = static_cast<std::uint8_t*>(natives.allocate(kSkinElementSize));
+// A text of a copied element made its own: the copy would otherwise free the original's.
+void own_text(std::uint8_t* element, std::size_t offset, const std::string& text) {
+  natives.string_init(element + offset);
+  natives.string_assign(element + offset, text.c_str());
+}
+
+// The names an element's fitted files have; empty where it has none of that file.
+struct FittedNames {
+  std::string model;
+  std::string simulation;
+};
+
+// A copy of an element (a skin, or a cloth) that draws the fitted files, held by a shared_ptr of
+// its own (the two pointers in `shared`). Its strings are its own: nothing of the original is
+// released.
+bool copy_element(const std::uint8_t* original, bool cloth, const FittedNames& names,
+                  void* shared[2]) {
+  const std::size_t size = cloth ? kClothElementSize : kSkinElementSize;
+  auto* element = static_cast<std::uint8_t*>(natives.allocate(size));
   auto* count = static_cast<std::uint8_t*>(natives.allocate(kCountSize));
   if (!element || !count) {
     return false;
   }
-  std::memcpy(element, original, kSkinElementSize);
-  natives.string_init(element + kModel);
-  natives.string_assign(element + kModel, model.c_str());
-  element[kModelSet] = 1;
+  std::memcpy(element, original, size);
+  own_text(element, kModel, names.model);
   if (original[kMaterialSet]) {
-    natives.string_init(element + kMaterial);
-    natives.string_assign(element + kMaterial, text_of(original, kMaterial));
+    own_text(element, kMaterial, text_of(original, kMaterial));
   }
-  const void* vtable = skin_count_vtable;
+  if (cloth && original[kSimulationSet]) {
+    own_text(element, kSimulation, names.simulation);
+  }
+  if (cloth && original[kBlendJointSet]) {
+    own_text(element, kBlendJoint, text_of(original, kBlendJoint));
+  }
+  const void* vtable = cloth ? cloth_count_vtable : skin_count_vtable;
   std::memcpy(count, &vtable, sizeof(vtable));
   const std::int32_t one = 1;
   std::memcpy(count + 8, &one, sizeof(one));
@@ -278,6 +308,42 @@ bool copy_skin_element(const std::uint8_t* original, const std::string& model, v
   shared[0] = element;
   shared[1] = count;
   return true;
+}
+
+// The fitted file of `model` (a file under the component's path) provided; its name there, or
+// empty when it could not be fitted.
+std::string fit_file(Direction& direction, const std::string& file_path, const std::string& model) {
+  const std::size_t slash = model.find_last_of("/\\");
+  const std::string folder = slash == std::string::npos ? "" : model.substr(0, slash + 1);
+  const std::string name = slash == std::string::npos ? model : model.substr(slash + 1);
+  const std::string fitted_model = folder + direction.prefix + name;
+  const std::string original_path = kCharacters + file_path + model;
+  if (!provide_fitted(direction, original_path, kCharacters + file_path + fitted_model)) {
+    log_line("REFIT %s not fitted (kept as made)", original_path.c_str());
+    return {};
+  }
+  log_line("REFIT %s fitted to %s", original_path.c_str(), direction.wearer_name);
+  return fitted_model;
+}
+
+// The fitted files of an element. False when it stays as it is: another kind, another part, or a
+// cloth whose drawn and simulated meshes could not both be fitted.
+bool fit_element(Direction& direction, const std::string& file_path, const std::uint8_t* element,
+                 bool cloth, FittedNames& names) {
+  const std::string model = element[kModelSet] ? text_of(element, kModel) : "";
+  if (model.empty() || !body_part(read<std::uint32_t>(element, kPart))) {
+    return false;
+  }
+  const std::string simulation =
+      cloth && element[kSimulationSet] ? text_of(element, kSimulation) : "";
+  if (!simulation.empty()) {
+    names.simulation = fit_file(direction, file_path, simulation);
+    if (names.simulation.empty()) {
+      return false;
+    }
+  }
+  names.model = fit_file(direction, file_path, model);
+  return !names.model.empty();
 }
 
 // The fitted copy of `component`; an empty one when nothing of it is refitted.
@@ -294,30 +360,21 @@ Fitted make_fitted(Direction& direction, void* component) {
   std::size_t index = 0;
   for (auto* at = begin; at && at < end; at += 16, ++index) {
     auto* element = read<std::uint8_t*>(at, 0);
-    if (!element || read<const void*>(element, 0) != skin_element_vtable || !element[kModelSet] ||
-        !body_part(read<std::uint32_t>(element, kPart))) {
+    if (!element) {
       continue;
     }
-    const std::string model = text_of(element, kModel);
-    if (model.empty()) {
-      continue;
-    }
-    const std::size_t slash = model.find_last_of("/\\");
-    const std::string folder = slash == std::string::npos ? "" : model.substr(0, slash + 1);
-    const std::string name = slash == std::string::npos ? model : model.substr(slash + 1);
-    const std::string fitted_model = folder + direction.prefix + name;
-    const std::string original_path = kCharacters + file_path + model;
-    const std::string fitted_path = kCharacters + file_path + fitted_model;
-    if (!provide_fitted(direction, original_path, fitted_path)) {
-      log_line("REFIT %s not fitted (kept as made)", original_path.c_str());
+    const auto* vtable = read<const void*>(element, 0);
+    const bool cloth = cloth_element_vtable && cloth_count_vtable && vtable == cloth_element_vtable;
+    FittedNames names;
+    if ((vtable != skin_element_vtable && !cloth) ||
+        !fit_element(direction, file_path, element, cloth, names)) {
       continue;
     }
     Swap swap{index, {nullptr, nullptr}};
-    if (!copy_skin_element(element, fitted_model, swap.shared)) {
+    if (!copy_element(element, cloth, names, swap.shared)) {
       continue;
     }
     swaps.push_back(swap);
-    log_line("REFIT %s fitted to %s", original_path.c_str(), direction.wearer_name);
   }
   if (swaps.empty()) {
     return result;
@@ -355,6 +412,11 @@ bool install(const Natives& given, Logger logger) {
   clothing_vtable = vtable_of(kClothingType);
   skin_element_vtable = vtable_of(kSkinElementType);
   skin_count_vtable = vtable_of(kSkinCountType);
+  cloth_element_vtable = vtable_of(kClothElementType);
+  cloth_count_vtable = vtable_of(kClothCountType);
+  if (!cloth_element_vtable || !cloth_count_vtable) {
+    log_line("REFIT the cloth element was not found: cloth stays as made");
+  }
   return clothing_vtable && skin_element_vtable && skin_count_vtable;
 }
 

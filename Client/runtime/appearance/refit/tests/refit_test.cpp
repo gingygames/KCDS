@@ -146,6 +146,64 @@ KCD2S_TEST(refit, a_copy_changes_only_its_positions) {
   KCD2S_CHECK(with_positions(bytes, skin, std::vector<float>(3, 0.0f)).empty());
 }
 
+// small_skin with the engine's own vertices (in the other order) and a cloth's data: a word that is
+// no link, then the link between its two vertices.
+std::vector<std::uint8_t> small_cloth() {
+  const std::vector<std::uint8_t> skin = small_skin();
+  const std::size_t added = 3 * 16;
+  std::vector<std::uint8_t> bytes(skin.begin(), skin.begin() + 16 + 3 * 16);
+  bytes.resize(bytes.size() + added, 0);
+  bytes.insert(bytes.end(), skin.begin() + 16 + 3 * 16, skin.end());
+  put_u32(bytes, 8, 6);
+  for (std::size_t index = 0; index < 3; ++index) {
+    std::uint32_t offset = 0;
+    std::memcpy(&offset, &bytes[16 + index * 16 + 12], sizeof(offset));
+    put_u32(bytes, 16 + index * 16 + 12, offset + std::uint32_t(added));
+  }
+  const std::size_t sizes[3] = {32 + 2 * 64, 2 * 2, 12 + 12};
+  const std::uint16_t types[3] = {0x2005, 0x2006, 0x101A};
+  for (std::size_t index = 0; index < 3; ++index) {
+    const std::size_t entry = 16 + (3 + index) * 16;
+    put_u16(bytes, entry, types[index]);
+    put_u32(bytes, entry + 8, std::uint32_t(sizes[index]));
+    put_u32(bytes, entry + 12, std::uint32_t(bytes.size()));
+    bytes.resize(bytes.size() + sizes[index], 0);
+  }
+  const std::size_t map = bytes.size() - 24 - 4;
+  put_u16(bytes, map, 1);
+  put_u16(bytes, map + 2, 0);
+  const std::size_t link = bytes.size() - 12;
+  put_u32(bytes, link - 12, 0);
+  put_u32(bytes, link - 8, 1);
+  put_f32(bytes, link - 4, 77.0f);
+  put_u32(bytes, link, 0);
+  put_u32(bytes, link + 4, 1);
+  put_f32(bytes, link + 8, 0.01f + 0.04f + 1.69f);
+  return bytes;
+}
+
+KCD2S_TEST(refit, a_cloth_keeps_its_links_and_inner_vertices_in_step) {
+  const std::vector<std::uint8_t> bytes = small_cloth();
+  SkinFile skin;
+  KCD2S_CHECK(read_skin(bytes, skin));
+  const std::vector<float> moved = {0.0f, 0.0f, 0.0f, 0.0f, 3.0f, 4.0f};
+  const std::vector<std::uint8_t> copy = with_positions(bytes, skin, moved);
+  KCD2S_CHECK(copy.size() == bytes.size());
+  float link = 0.0f;
+  std::memcpy(&link, &copy[copy.size() - 4], sizeof(link));
+  KCD2S_CHECK(std::fabs(link - 25.0f) < 1e-4f);
+  // What is no link of these vertices stays.
+  float other = 0.0f;
+  std::memcpy(&other, &copy[copy.size() - 16], sizeof(other));
+  KCD2S_CHECK(other == 77.0f);
+  const std::size_t inner = copy.size() - 24 - 4 - 2 * 64;
+  float height = 0.0f;
+  std::memcpy(&height, &copy[inner + 12 + 8], sizeof(height));
+  KCD2S_CHECK(height == 4.0f);
+  std::memcpy(&height, &copy[inner + 64 + 12 + 8], sizeof(height));
+  KCD2S_CHECK(height == 0.0f);
+}
+
 KCD2S_TEST(refit, not_a_chunk_file_is_refused) {
   SkinFile skin;
   KCD2S_CHECK(!read_skin(std::vector<std::uint8_t>(64, 0), skin));

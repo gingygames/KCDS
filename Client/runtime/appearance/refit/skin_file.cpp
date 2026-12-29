@@ -1,5 +1,7 @@
 #include "skin_file.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace kcds::runtime::appearance::refit {
@@ -26,6 +28,19 @@ constexpr std::uint32_t kNormalsStream = 1;
 constexpr std::uint32_t kNormalSize = 12;
 constexpr std::uint32_t kBoneMapStream = 9;
 constexpr std::uint32_t kBoneMapSize = 12;
+
+constexpr std::uint16_t kInnerVertices = 0x2005;
+constexpr std::size_t kInnerHead = 32;
+constexpr std::size_t kInnerSize = 64;
+constexpr std::size_t kInnerPosition = 12;
+constexpr std::uint16_t kInnerMap = 0x2006;
+
+constexpr std::uint16_t kClothData = 0x101A;
+constexpr std::size_t kLinkSize = 12;
+// How far a link's kept length may be from its vertices' distance (metres squared, and as a
+// share of it) to be one.
+constexpr float kLinkSlack = 1e-6f;
+constexpr float kLinkShare = 1e-3f;
 
 template <class T>
 T value_at(const std::vector<std::uint8_t>& bytes, std::size_t offset) {
@@ -84,6 +99,54 @@ bool read_joints(const std::vector<std::uint8_t>& bytes, const Chunk& chunk,
     joints.push_back(joint);
   }
   return !joints.empty();
+}
+
+float squared_distance(const std::vector<float>& positions, std::uint32_t a, std::uint32_t b) {
+  float sum = 0.0f;
+  for (std::size_t axis = 0; axis < 3; ++axis) {
+    const float part = positions[std::size_t(a) * 3 + axis] - positions[std::size_t(b) * 3 + axis];
+    sum += part * part;
+  }
+  return sum;
+}
+
+// The engine's own copy of the vertices moves with the drawn ones, each found through the map.
+void move_inner_vertices(std::vector<std::uint8_t>& bytes, const Chunk& vertices, const Chunk& map,
+                         const std::vector<float>& positions) {
+  const std::size_t count = positions.size() / 3;
+  if (vertices.size < kInnerHead || map.size < count * 2) {
+    return;
+  }
+  const std::size_t inner_count = (vertices.size - kInnerHead) / kInnerSize;
+  for (std::size_t vertex = 0; vertex < count; ++vertex) {
+    const std::size_t inner = value_at<std::uint16_t>(bytes, map.offset + vertex * 2);
+    if (inner < inner_count) {
+      std::memcpy(&bytes[vertices.offset + kInnerHead + inner * kInnerSize + kInnerPosition],
+                  &positions[vertex * 3], kPositionSize);
+    }
+  }
+}
+
+// The links at the end of a cloth's data take their new lengths. They are read from the last one
+// back for as long as each holds the length its two vertices had.
+void stretch_links(std::vector<std::uint8_t>& bytes, const Chunk& cloth,
+                   const std::vector<float>& before, const std::vector<float>& after) {
+  const std::size_t count = before.size() / 3;
+  for (std::size_t end = cloth.size; end >= kLinkSize; end -= kLinkSize) {
+    const std::size_t at = cloth.offset + end - kLinkSize;
+    const auto a = value_at<std::uint32_t>(bytes, at);
+    const auto b = value_at<std::uint32_t>(bytes, at + 4);
+    const auto kept = value_at<float>(bytes, at + 8);
+    if (a >= count || b >= count || a == b) {
+      return;
+    }
+    const float was = squared_distance(before, a, b);
+    if (!(std::fabs(kept - was) <= std::max(kLinkSlack, was * kLinkShare))) {
+      return;
+    }
+    const float now = squared_distance(after, a, b);
+    std::memcpy(&bytes[at + 8], &now, sizeof(now));
+  }
 }
 
 }  // namespace
@@ -170,6 +233,24 @@ std::vector<std::uint8_t> with_positions(const std::vector<std::uint8_t>& bytes,
   }
   std::vector<std::uint8_t> copy = bytes;
   std::memcpy(&copy[skin.positions_offset], positions.data(), positions.size() * sizeof(float));
+  std::vector<Chunk> chunks;
+  if (!read_chunks(bytes, chunks)) {
+    return {};
+  }
+  const Chunk* inner = nullptr;
+  const Chunk* map = nullptr;
+  for (const Chunk& chunk : chunks) {
+    if (chunk.type == kInnerVertices && !inner) {
+      inner = &chunk;
+    } else if (chunk.type == kInnerMap && !map) {
+      map = &chunk;
+    } else if (chunk.type == kClothData) {
+      stretch_links(copy, chunk, skin.positions, positions);
+    }
+  }
+  if (inner && map) {
+    move_inner_vertices(copy, *inner, *map, positions);
+  }
   return copy;
 }
 

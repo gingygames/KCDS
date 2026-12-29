@@ -56,7 +56,8 @@ constexpr std::size_t kCountSize = 24;
 
 // The parts refitted: torso, arms, hands, legs, feet, neck (hoods and collars), waist, belt
 // (equipment_part.xml).
-constexpr std::uint32_t kBodyParts[] = {2, 3, 4, 5, 6, 10, 11, 12};
+constexpr std::uint32_t kNeck = 10;
+constexpr std::uint32_t kBodyParts[] = {2, 3, 4, 5, 6, kNeck, 11, 12};
 
 constexpr char kCharacters[] = "Objects/characters/";
 constexpr char kMaleBody[] = "Objects/characters/humans/male/body/male_body.skin";
@@ -176,7 +177,7 @@ const BodyField* field(Direction& direction) {
     return nullptr;
   }
   auto built = std::make_unique<BodyField>();
-  if (!built->build(from, skeleton.joints, to.positions)) {
+  if (!built->build(from, skeleton.joints, to.positions, to.normals)) {
     log_line("REFIT the bodies' difference could not be measured");
     return nullptr;
   }
@@ -221,7 +222,7 @@ std::string utf8_of(const std::wstring& path) {
 // The fitted file `fitted_path` of the game's skin `original_path`, as a mounted pack; written
 // first when it is not kept from an earlier start.
 bool provide_fitted(Direction& direction, const std::string& original_path,
-                    const std::string& fitted_path) {
+                    const std::string& fitted_path, bool lies_on_body) {
   const std::wstring folder = refit_folder();
   if (folder.empty() || !pak || binding_root.empty()) {
     return false;
@@ -237,7 +238,8 @@ bool provide_fitted(Direction& direction, const std::string& original_path,
     if (!body || !read_game_file(original_path, bytes) || !read_skin(bytes, skin)) {
       return false;
     }
-    const std::vector<float> moved = fit(skin, carry(skin.joints, direction.wearer_joints), *body);
+    const std::vector<float> moved =
+        fit(skin, carry(skin.joints, direction.wearer_joints), *body, lies_on_body);
     std::vector<std::uint8_t> fitted_bytes = with_positions(bytes, skin, moved);
     if (fitted_bytes.empty()) {
       return false;
@@ -312,13 +314,15 @@ bool copy_element(const std::uint8_t* original, bool cloth, const FittedNames& n
 
 // The fitted file of `model` (a file under the component's path) provided; its name there, or
 // empty when it could not be fitted.
-std::string fit_file(Direction& direction, const std::string& file_path, const std::string& model) {
+std::string fit_file(Direction& direction, const std::string& file_path, const std::string& model,
+                     bool lies_on_body) {
   const std::size_t slash = model.find_last_of("/\\");
   const std::string folder = slash == std::string::npos ? "" : model.substr(0, slash + 1);
   const std::string name = slash == std::string::npos ? model : model.substr(slash + 1);
   const std::string fitted_model = folder + direction.prefix + name;
   const std::string original_path = kCharacters + file_path + model;
-  if (!provide_fitted(direction, original_path, kCharacters + file_path + fitted_model)) {
+  if (!provide_fitted(direction, original_path, kCharacters + file_path + fitted_model,
+                      lies_on_body)) {
     log_line("REFIT %s not fitted (kept as made)", original_path.c_str());
     return {};
   }
@@ -331,18 +335,20 @@ std::string fit_file(Direction& direction, const std::string& file_path, const s
 bool fit_element(Direction& direction, const std::string& file_path, const std::uint8_t* element,
                  bool cloth, FittedNames& names) {
   const std::string model = element[kModelSet] ? text_of(element, kModel) : "";
-  if (model.empty() || !body_part(read<std::uint32_t>(element, kPart))) {
+  const auto part = read<std::uint32_t>(element, kPart);
+  if (model.empty() || !body_part(part)) {
     return false;
   }
+  const bool lies_on_body = part == kNeck;
   const std::string simulation =
       cloth && element[kSimulationSet] ? text_of(element, kSimulation) : "";
   if (!simulation.empty()) {
-    names.simulation = fit_file(direction, file_path, simulation);
+    names.simulation = fit_file(direction, file_path, simulation, lies_on_body);
     if (names.simulation.empty()) {
       return false;
     }
   }
-  names.model = fit_file(direction, file_path, model);
+  names.model = fit_file(direction, file_path, model, lies_on_body);
   return !names.model.empty();
 }
 

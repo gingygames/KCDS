@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -230,7 +231,8 @@ KCD2S_TEST(refit, carry_follows_her_joints_and_the_nearest_ancestor) {
   hers[1].parent = 0;
   hers[1].bind = kIdentity;
   hers[1].bind[11] = 1.5f;
-  const std::vector<Matrix34> carried = carry(piece, hers);
+  const Carried carry_result = carry(piece, hers);
+  const std::vector<Matrix34>& carried = carry_result.moves;
   KCD2S_CHECK(std::fabs(carried[0][11]) < 1e-6f);
   // Her head is 10 cm lower: what hangs on the head comes down with it, the strap too.
   KCD2S_CHECK(std::fabs(carried[1][11] + 0.1f) < 1e-5f);
@@ -246,7 +248,7 @@ KCD2S_TEST(refit, a_piece_follows_the_smaller_body) {
   BodyField field;
   FieldSettings settings;
   settings.reach = 0.10f;
-  KCD2S_CHECK(field.build(his, her_joints, hers_body.positions, settings));
+  KCD2S_CHECK(field.build(his, her_joints, hers_body.positions, {}, settings));
   const std::vector<float> fitted = fit(piece, carry(piece.joints, her_joints), field);
   KCD2S_CHECK(fitted.size() == piece.positions.size());
   // It keeps its 3 cm off her body, give or take the mesh's own spacing.
@@ -283,4 +285,130 @@ KCD2S_TEST(refit, far_from_the_body_nothing_moves) {
   KCD2S_CHECK(field.build(his, his.joints, hers_body.positions));
   const std::vector<float> fitted = fit(piece, carry(piece.joints, his.joints), field);
   KCD2S_CHECK(fitted == piece.positions);
+}
+
+namespace {
+
+// A body 20 cm thick along the height axis from 0 to 1 m on two joints: "Hips" below the middle
+// and "Spine" above it, blended over 20 cm.
+SkinFile column(float radius) {
+  SkinFile skin;
+  for (const char* name : {"Hips", "Spine"}) {
+    Joint joint;
+    joint.name = name;
+    joint.bind = kIdentity;
+    skin.joints.push_back(joint);
+  }
+  for (int row = 0; row <= 50; ++row) {
+    const float height = float(row) / 50.0f;
+    const float upper = std::min(std::max((height - 0.4f) / 0.2f, 0.0f), 1.0f);
+    for (int segment = 0; segment < 32; ++segment) {
+      const float around = 6.2831853f * float(segment) / 32.0f;
+      const float n[3] = {std::cos(around), std::sin(around), 0.0f};
+      for (int k = 0; k < 3; ++k) {
+        skin.positions.push_back(k == 2 ? height : n[k] * radius);
+        skin.normals.push_back(n[k]);
+      }
+      Influence influence;
+      influence.joints = {0, 1, 0, 0};
+      influence.weights = {1.0f - upper, upper, 0.0f, 0.0f};
+      skin.influences.push_back(influence);
+    }
+  }
+  return skin;
+}
+
+}  // namespace
+
+KCD2S_TEST(refit, cloth_on_joints_of_its_own_joins_the_rest_without_a_step) {
+  const SkinFile his = column(0.10f);
+  // Her hips stand 4 cm further back and her spine 1 cm; her body has his shape.
+  std::vector<Joint> her_joints = his.joints;
+  her_joints[0].bind[7] = 0.04f;
+  her_joints[1].bind[7] = 0.01f;
+  std::vector<float> her_body = his.positions;
+  for (std::size_t vertex = 0; vertex < her_body.size() / 3; ++vertex) {
+    const Influence& influence = his.influences[vertex];
+    her_body[vertex * 3 + 1] += 0.04f * influence.weights[0] + 0.01f * influence.weights[1];
+  }
+  BodyField field;
+  KCD2S_CHECK(field.build(his, her_joints, her_body, his.normals));
+  // A coat 2 cm off him: above 0.45 m held by the spine, below it by a joint of the cloth.
+  SkinFile coat = column(0.12f);
+  Joint cloth;
+  cloth.name = "vcloth_joint_0";
+  cloth.parent = 0;
+  cloth.bind = kIdentity;
+  coat.joints.push_back(cloth);
+  for (std::size_t vertex = 0; vertex < coat.influences.size(); ++vertex) {
+    coat.influences[vertex].joints = {std::uint16_t(coat.positions[vertex * 3 + 2] > 0.45f ? 1 : 2),
+                                      0, 0, 0};
+    coat.influences[vertex].weights = {1.0f, 0.0f, 0.0f, 0.0f};
+  }
+  const Carried carried = carry(coat.joints, her_joints);
+  KCD2S_CHECK(carried.hers[1] && !carried.hers[2]);
+  const std::vector<float> fitted = fit(coat, carried, field);
+  KCD2S_CHECK(fitted.size() == coat.positions.size());
+  for (std::size_t vertex = 32; vertex < coat.influences.size(); ++vertex) {
+    // Each row stands 2 cm above the one below it and moves at most 1 cm against it.
+    const float back = fitted[vertex * 3 + 1] - coat.positions[vertex * 3 + 1];
+    const std::size_t below = vertex - 32;
+    const float back_below = fitted[below * 3 + 1] - coat.positions[below * 3 + 1];
+    KCD2S_CHECK(std::fabs(back - back_below) < 0.01f);
+  }
+  // The hem goes with the hips.
+  KCD2S_CHECK(std::fabs(fitted[1] - coat.positions[1] - 0.04f) < 0.005f);
+}
+
+KCD2S_TEST(refit, nothing_that_lay_off_him_ends_inside_her) {
+  const SkinFile his = column(0.10f);
+  // She is 3 cm wider in a band the field, told to look no further than 1 cm, does not see.
+  SkinFile hers = column(0.13f);
+  BodyField field;
+  FieldSettings settings;
+  settings.reach = 0.01f;
+  std::vector<float> her_body = his.positions;
+  for (std::size_t vertex = 0; vertex < her_body.size() / 3; ++vertex) {
+    const float height = her_body[vertex * 3 + 2];
+    if (height > 0.4f && height < 0.6f) {
+      std::copy_n(&hers.positions[vertex * 3], 3, &her_body[vertex * 3]);
+    }
+  }
+  KCD2S_CHECK(field.build(his, his.joints, her_body, his.normals, settings));
+  const SkinFile shirt = column(0.105f);
+  const std::vector<float> fitted = fit(shirt, carry(shirt.joints, his.joints), field);
+  for (std::size_t vertex = 0; vertex < fitted.size() / 3; ++vertex) {
+    const float height = shirt.positions[vertex * 3 + 2];
+    const float radius = std::hypot(fitted[vertex * 3], fitted[vertex * 3 + 1]);
+    if (height > 0.42f && height < 0.58f) {
+      KCD2S_CHECK(radius > 0.133f);
+    }
+    if (height < 0.3f || height > 0.7f) {
+      KCD2S_CHECK(std::fabs(radius - 0.105f) < 0.004f);
+    }
+  }
+}
+
+KCD2S_TEST(refit, a_hood_lies_as_the_shoulders_lie) {
+  const SkinFile his = column(0.10f);
+  std::vector<Joint> her_joints = his.joints;
+  her_joints[0].bind[11] = -0.08f;
+  her_joints[1].bind[11] = -0.12f;
+  std::vector<float> her_body = his.positions;
+  for (std::size_t vertex = 0; vertex < her_body.size() / 3; ++vertex) {
+    her_body[vertex * 3 + 2] -=
+        0.08f * his.influences[vertex].weights[0] + 0.12f * his.influences[vertex].weights[1];
+  }
+  BodyField field;
+  KCD2S_CHECK(field.build(his, her_joints, her_body, his.normals));
+  // It lies 2 cm off the lower body but hangs on the joint of the upper one.
+  SkinFile hood = column(0.12f);
+  for (Influence& influence : hood.influences) {
+    influence.weights = {0.0f, 1.0f, 0.0f, 0.0f};
+  }
+  const Carried carried = carry(hood.joints, her_joints);
+  const std::vector<float> worn = fit(hood, carried, field, true);
+  KCD2S_CHECK(std::fabs(worn[2] - hood.positions[2] + 0.08f) < 0.005f);
+  const std::vector<float> hanging = fit(hood, carried, field);
+  KCD2S_CHECK(std::fabs(hanging[2] - hood.positions[2] + 0.12f) < 0.005f);
 }

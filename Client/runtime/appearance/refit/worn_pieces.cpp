@@ -2,7 +2,7 @@
 #define NOMINMAX
 #endif
 
-#include "women_pieces.hpp"
+#include "worn_pieces.hpp"
 
 #include <windows.h>
 
@@ -31,7 +31,6 @@ constexpr char kSkinCountType[] =
 // C_Component / C_Clothing.
 constexpr std::size_t kGender = 24;
 constexpr std::size_t kGenderSet = 25;
-constexpr std::uint8_t kMale = 1;
 constexpr std::size_t kFilePath = 32;
 constexpr std::size_t kElementsBegin = 80;
 constexpr std::size_t kElementsEnd = 88;
@@ -50,9 +49,9 @@ constexpr std::size_t kCountSize = 24;
 constexpr std::uint32_t kBodyParts[] = {2, 3, 4, 5, 6, 11, 12};
 
 constexpr char kCharacters[] = "Objects/characters/";
-constexpr char kFittedPrefix[] = "kcds_female_";
 constexpr char kMaleBody[] = "Objects/characters/humans/male/body/male_body.skin";
 constexpr char kFemaleBody[] = "Objects/characters/humans/female/body/female_body_naked.skin";
+constexpr char kMaleSkeleton[] = "Objects/characters/humans/male/skeleton/male.chr";
 constexpr char kFemaleSkeleton[] = "Objects/characters/humans/female/skeleton/female.chr";
 // A new fitting gives the cached files a new name.
 constexpr char kFitVersion[] = "3";
@@ -77,14 +76,30 @@ std::string binding_root;
 struct Fitted {
   void* shared[2] = {nullptr, nullptr};
 };
-// Each man's piece a woman wore: its fitted copy, or none when it has nothing to fit.
-std::unordered_map<const void*, Fitted> fitted;
+
+// The clothes of one gender on the other: the bodies and skeleton measured, what the fitted files
+// are called, and what came out of it.
+struct Direction {
+  std::uint8_t made_for;
+  const char* made_for_body;
+  const char* wearer_body;
+  const char* wearer_skeleton;
+  const char* prefix;
+  const char* wearer_name;
+  std::unique_ptr<BodyField> body_field;
+  std::vector<Joint> wearer_joints;
+  bool body_tried = false;
+  // Each piece worn: its fitted copy, or none when it has nothing to fit.
+  std::unordered_map<const void*, Fitted> fitted;
+};
+
+Direction for_women{
+    kMale, kMaleBody, kFemaleBody, kFemaleSkeleton, "kcds_female_", "a woman's body", nullptr,
+    {},    false,     {}};
+Direction for_men{kFemale,        kFemaleBody, kMaleBody, kMaleSkeleton, "kcds_male_",
+                  "a man's body", nullptr,     {},        false,         {}};
 // The copies themselves, which are put on as they are.
 std::unordered_set<const void*> copies;
-
-std::unique_ptr<BodyField> body_field;
-std::vector<Joint> her_joints;
-bool body_tried = false;
 
 template <class T>
 T read(const void* object, std::size_t offset) {
@@ -128,33 +143,36 @@ bool read_game_file(const std::string& path, std::vector<std::uint8_t>& out) {
   return done;
 }
 
-// The male and female bodies' difference, read and measured once.
-const BodyField* field() {
-  if (body_tried) {
-    return body_field.get();
+// The two bodies' difference, read and measured once.
+const BodyField* field(Direction& direction) {
+  if (direction.body_tried) {
+    return direction.body_field.get();
   }
-  body_tried = true;
-  std::vector<std::uint8_t> male_bytes;
-  std::vector<std::uint8_t> female_bytes;
+  direction.body_tried = true;
+  std::vector<std::uint8_t> from_bytes;
+  std::vector<std::uint8_t> to_bytes;
   std::vector<std::uint8_t> skeleton_bytes;
-  SkinFile male;
-  SkinFile female;
+  SkinFile from;
+  SkinFile to;
   SkinFile skeleton;
-  if (!read_game_file(kMaleBody, male_bytes) || !read_game_file(kFemaleBody, female_bytes) ||
-      !read_game_file(kFemaleSkeleton, skeleton_bytes) || !read_skin(male_bytes, male) ||
-      !read_skin(female_bytes, female) || !read_skin(skeleton_bytes, skeleton)) {
-    log_line("REFIT the game's bodies could not be read: women wear men's pieces as made");
+  if (!read_game_file(direction.made_for_body, from_bytes) ||
+      !read_game_file(direction.wearer_body, to_bytes) ||
+      !read_game_file(direction.wearer_skeleton, skeleton_bytes) || !read_skin(from_bytes, from) ||
+      !read_skin(to_bytes, to) || !read_skin(skeleton_bytes, skeleton)) {
+    log_line("REFIT the game's bodies could not be read: pieces go on %s as made",
+             direction.wearer_name);
     return nullptr;
   }
   auto built = std::make_unique<BodyField>();
-  if (!built->build(male, skeleton.joints, female.positions)) {
+  if (!built->build(from, skeleton.joints, to.positions)) {
     log_line("REFIT the bodies' difference could not be measured");
     return nullptr;
   }
-  her_joints = skeleton.joints;
-  body_field = std::move(built);
-  log_line("REFIT body field of %zu points ready", body_field->size());
-  return body_field.get();
+  direction.wearer_joints = skeleton.joints;
+  direction.body_field = std::move(built);
+  log_line("REFIT body field of %zu points ready for %s", direction.body_field->size(),
+           direction.wearer_name);
+  return direction.body_field.get();
 }
 
 std::wstring refit_folder() {
@@ -190,7 +208,8 @@ std::string utf8_of(const std::wstring& path) {
 
 // The fitted file `fitted_path` of the game's skin `original_path`, as a mounted pack; written
 // first when it is not kept from an earlier start.
-bool provide_fitted(const std::string& original_path, const std::string& fitted_path) {
+bool provide_fitted(Direction& direction, const std::string& original_path,
+                    const std::string& fitted_path) {
   const std::wstring folder = refit_folder();
   if (folder.empty() || !pak || binding_root.empty()) {
     return false;
@@ -200,13 +219,13 @@ bool provide_fitted(const std::string& original_path, const std::string& fitted_
                 static_cast<unsigned long long>(fnv1a(fitted_path + "|" + kFitVersion)));
   const std::wstring pack = folder + L"\\" + std::wstring(name, name + std::strlen(name));
   if (GetFileAttributesW(pack.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    const BodyField* body = field();
+    const BodyField* body = field(direction);
     std::vector<std::uint8_t> bytes;
     SkinFile skin;
     if (!body || !read_game_file(original_path, bytes) || !read_skin(bytes, skin)) {
       return false;
     }
-    const std::vector<float> moved = fit(skin, carry(skin.joints, her_joints), *body);
+    const std::vector<float> moved = fit(skin, carry(skin.joints, direction.wearer_joints), *body);
     std::vector<std::uint8_t> fitted_bytes = with_positions(bytes, skin, moved);
     if (fitted_bytes.empty()) {
       return false;
@@ -262,7 +281,7 @@ bool copy_skin_element(const std::uint8_t* original, const std::string& model, v
 }
 
 // The fitted copy of `component`; an empty one when nothing of it is refitted.
-Fitted make_fitted(void* component) {
+Fitted make_fitted(Direction& direction, void* component) {
   Fitted result;
   const std::string file_path = text_of(component, kFilePath);
   struct Swap {
@@ -286,10 +305,10 @@ Fitted make_fitted(void* component) {
     const std::size_t slash = model.find_last_of("/\\");
     const std::string folder = slash == std::string::npos ? "" : model.substr(0, slash + 1);
     const std::string name = slash == std::string::npos ? model : model.substr(slash + 1);
-    const std::string fitted_model = folder + kFittedPrefix + name;
+    const std::string fitted_model = folder + direction.prefix + name;
     const std::string original_path = kCharacters + file_path + model;
     const std::string fitted_path = kCharacters + file_path + fitted_model;
-    if (!provide_fitted(original_path, fitted_path)) {
+    if (!provide_fitted(direction, original_path, fitted_path)) {
       log_line("REFIT %s not fitted (kept as made)", original_path.c_str());
       continue;
     }
@@ -298,7 +317,7 @@ Fitted make_fitted(void* component) {
       continue;
     }
     swaps.push_back(swap);
-    log_line("REFIT %s fitted to a woman's body", original_path.c_str());
+    log_line("REFIT %s fitted to %s", original_path.c_str(), direction.wearer_name);
   }
   if (swaps.empty()) {
     return result;
@@ -344,19 +363,20 @@ void set_pak(void* game_pak, const char* root) {
   binding_root = root ? root : "";
 }
 
-void* const* fitted_for_woman(void* const* component) {
+void* const* fitted_for(std::uint8_t wearer, void* const* component) {
   if (!clothing_vtable || !pak || !component || !component[0]) {
     return nullptr;
   }
+  Direction& direction = wearer == kFemale ? for_women : for_men;
   void* object = component[0];
   const auto* bytes = static_cast<const std::uint8_t*>(object);
   if (read<const void*>(object, 0) != clothing_vtable || copies.count(object) != 0 ||
-      !bytes[kGenderSet] || bytes[kGender] != kMale) {
+      !bytes[kGenderSet] || bytes[kGender] != direction.made_for) {
     return nullptr;
   }
-  auto found = fitted.find(object);
-  if (found == fitted.end()) {
-    found = fitted.emplace(object, make_fitted(object)).first;
+  auto found = direction.fitted.find(object);
+  if (found == direction.fitted.end()) {
+    found = direction.fitted.emplace(object, make_fitted(direction, object)).first;
   }
   return found->second.shared[0] ? found->second.shared : nullptr;
 }

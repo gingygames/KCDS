@@ -18,6 +18,7 @@
 #include "../../files/stored_zip.hpp"
 #include "body_fit.hpp"
 #include "kcd2s/bridge/sigscan.hpp"
+#include "piece_fit.hpp"
 #include "skin_file.hpp"
 
 namespace kcds::runtime::appearance::refit::pieces {
@@ -219,41 +220,42 @@ std::string utf8_of(const std::wstring& path) {
   return text;
 }
 
-// The fitted file `fitted_path` of the game's skin `original_path`, as a mounted pack; written
-// first when it is not kept from an earlier start.
-bool provide_fitted(Direction& direction, const std::string& original_path,
-                    const std::string& fitted_path, bool lies_on_body) {
-  const std::wstring folder = refit_folder();
-  if (folder.empty() || !pak || binding_root.empty()) {
-    return false;
-  }
+// The pack kept for a fitted file.
+std::wstring pack_of(const std::string& fitted_path) {
   char name[32];
   std::snprintf(name, sizeof(name), "%016llx.pak",
                 static_cast<unsigned long long>(fnv1a(fitted_path + "|" + kFitVersion)));
-  const std::wstring pack = folder + L"\\" + std::wstring(name, name + std::strlen(name));
-  if (GetFileAttributesW(pack.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    const BodyField* body = field(direction);
-    std::vector<std::uint8_t> bytes;
-    SkinFile skin;
-    if (!body || !read_game_file(original_path, bytes) || !read_skin(bytes, skin)) {
-      return false;
-    }
-    const std::vector<float> moved =
-        fit(skin, carry(skin.joints, direction.wearer_joints), *body, lies_on_body);
-    std::vector<std::uint8_t> fitted_bytes = with_positions(bytes, skin, moved);
-    if (fitted_bytes.empty()) {
-      return false;
-    }
-    const std::vector<std::uint8_t> zip =
-        files::stored_zip_entries({{fitted_path, std::move(fitted_bytes)}});
-    std::ofstream out(pack, std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(zip.data()), std::streamsize(zip.size()));
-    if (!out) {
-      return false;
-    }
+  return refit_folder() + L"\\" + std::wstring(name, name + std::strlen(name));
+}
+
+bool kept(const std::string& fitted_path) {
+  return GetFileAttributesW(pack_of(fitted_path).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// Writes the fitted file `fitted_path` of the game's skin `original_path` as a pack.
+bool write_fitted(Direction& direction, const std::string& original_path,
+                  const std::string& fitted_path, const FitOptions& options,
+                  SimulatedMesh& simulated) {
+  const BodyField* body = field(direction);
+  std::vector<std::uint8_t> bytes;
+  if (!body || !read_game_file(original_path, bytes)) {
+    return false;
   }
+  std::vector<std::uint8_t> fitted_bytes =
+      fit_piece(bytes, direction.wearer_joints, *body, options, simulated);
+  if (fitted_bytes.empty()) {
+    return false;
+  }
+  const std::vector<std::uint8_t> zip =
+      files::stored_zip_entries({{fitted_path, std::move(fitted_bytes)}});
+  std::ofstream out(pack_of(fitted_path), std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(zip.data()), std::streamsize(zip.size()));
+  return bool(out);
+}
+
+bool mount_fitted(const std::string& fitted_path) {
   using OpenPacks = bool(__fastcall*)(void*, const char*, const char*, unsigned, void*);
-  const std::string path = utf8_of(pack);
+  const std::string path = utf8_of(pack_of(fitted_path));
   return !path.empty() && slot<OpenPacks>(pak, kPakOpenPacks)(pak, binding_root.c_str(),
                                                               path.c_str(), kModPakFlags, nullptr);
 }
@@ -312,44 +314,51 @@ bool copy_element(const std::uint8_t* original, bool cloth, const FittedNames& n
   return true;
 }
 
-// The fitted file of `model` (a file under the component's path) provided; its name there, or
-// empty when it could not be fitted.
-std::string fit_file(Direction& direction, const std::string& file_path, const std::string& model,
-                     bool lies_on_body) {
+// The name of the fitted file of `model` beside it.
+std::string fitted_name(const Direction& direction, const std::string& model) {
   const std::size_t slash = model.find_last_of("/\\");
-  const std::string folder = slash == std::string::npos ? "" : model.substr(0, slash + 1);
-  const std::string name = slash == std::string::npos ? model : model.substr(slash + 1);
-  const std::string fitted_model = folder + direction.prefix + name;
-  const std::string original_path = kCharacters + file_path + model;
-  if (!provide_fitted(direction, original_path, kCharacters + file_path + fitted_model,
-                      lies_on_body)) {
-    log_line("REFIT %s not fitted (kept as made)", original_path.c_str());
-    return {};
-  }
-  log_line("REFIT %s fitted to %s", original_path.c_str(), direction.wearer_name);
-  return fitted_model;
+  const std::size_t name = slash == std::string::npos ? 0 : slash + 1;
+  return model.substr(0, name) + direction.prefix + model.substr(name);
 }
 
-// The fitted files of an element. False when it stays as it is: another kind, another part, or a
-// cloth whose drawn and simulated meshes could not both be fitted.
+// The fitted files of an element provided, as mounted packs, written first when they are not kept
+// from an earlier start. False when it stays as it is: another kind, another part, or a file of it
+// that could not be fitted.
 bool fit_element(Direction& direction, const std::string& file_path, const std::uint8_t* element,
                  bool cloth, FittedNames& names) {
   const std::string model = element[kModelSet] ? text_of(element, kModel) : "";
   const auto part = read<std::uint32_t>(element, kPart);
-  if (model.empty() || !body_part(part)) {
+  if (model.empty() || !body_part(part) || !pak || binding_root.empty() || refit_folder().empty()) {
     return false;
   }
-  const bool lies_on_body = part == kNeck;
+  const std::string folder = kCharacters + file_path;
   const std::string simulation =
       cloth && element[kSimulationSet] ? text_of(element, kSimulation) : "";
+  names.model = fitted_name(direction, model);
+  const std::string drawn = folder + names.model;
+  std::string moved;
   if (!simulation.empty()) {
-    names.simulation = fit_file(direction, file_path, simulation, lies_on_body);
-    if (names.simulation.empty()) {
-      return false;
-    }
+    names.simulation = fitted_name(direction, simulation);
+    moved = folder + names.simulation;
   }
-  names.model = fit_file(direction, file_path, model, lies_on_body);
-  return !names.model.empty();
+  // The two meshes of a cloth are made together: the joints of the drawn one follow the other.
+  bool done = kept(drawn) && (moved.empty() || kept(moved));
+  if (!done) {
+    SimulatedMesh simulated;
+    FitOptions options;
+    options.lies_on_body = part == kNeck;
+    options.is_simulated = true;
+    done = moved.empty() || write_fitted(direction, folder + simulation, moved, options, simulated);
+    options.is_simulated = false;
+    done = done && write_fitted(direction, folder + model, drawn, options, simulated);
+  }
+  if (!done || (!moved.empty() && !mount_fitted(moved)) || !mount_fitted(drawn)) {
+    log_line("REFIT %s%s not fitted (kept as made)", folder.c_str(), model.c_str());
+    return false;
+  }
+  log_line("REFIT %s%s fitted to %s%s", folder.c_str(), model.c_str(), direction.wearer_name,
+           moved.empty() ? "" : " with its simulated mesh");
+  return true;
 }
 
 // The fitted copy of `component`; an empty one when nothing of it is refitted.

@@ -15,6 +15,7 @@ constexpr std::uint32_t kMostChunks = 4096;
 constexpr std::uint16_t kCompiledBones = 0x2000;
 constexpr std::size_t kBonesHead = 32;
 constexpr std::size_t kBoneSize = 584;
+constexpr std::size_t kBoneInverse = 216;
 constexpr std::size_t kBoneBind = 264;
 constexpr std::size_t kBoneName = 312;
 constexpr std::size_t kBoneNameSize = 256;
@@ -252,6 +253,34 @@ std::vector<std::uint8_t> with_positions(const std::vector<std::uint8_t>& bytes,
     move_inner_vertices(copy, *inner, *map, positions);
   }
   return copy;
+}
+
+void move_joints(std::vector<std::uint8_t>& bytes,
+                 const std::vector<std::array<float, 3>>& shifts) {
+  std::vector<Chunk> chunks;
+  if (!read_chunks(bytes, chunks)) {
+    return;
+  }
+  for (const Chunk& chunk : chunks) {
+    if (chunk.type != kCompiledBones || chunk.size < kBonesHead + shifts.size() * kBoneSize) {
+      continue;
+    }
+    for (std::size_t index = 0; index < shifts.size(); ++index) {
+      const std::size_t record = chunk.offset + kBonesHead + index * kBoneSize;
+      auto bind = value_at<Matrix34>(bytes, record + kBoneBind);
+      auto inverse = value_at<Matrix34>(bytes, record + kBoneInverse);
+      const std::array<float, 3>& shift = shifts[index];
+      for (std::size_t axis = 0; axis < 3; ++axis) {
+        const float* row = &inverse[axis * 4];
+        const float back = row[0] * shift[0] + row[1] * shift[1] + row[2] * shift[2];
+        inverse[axis * 4 + 3] -= back;
+        bind[axis * 4 + 3] += shift[axis];
+      }
+      std::memcpy(&bytes[record + kBoneBind], bind.data(), sizeof(bind));
+      std::memcpy(&bytes[record + kBoneInverse], inverse.data(), sizeof(inverse));
+    }
+    return;
+  }
 }
 
 }  // namespace kcds::runtime::appearance::refit

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../body_fit.hpp"
+#include "../piece_fit.hpp"
 #include "../skin_file.hpp"
 #include "kcd2s/testkit.hpp"
 
@@ -411,4 +412,44 @@ KCD2S_TEST(refit, a_hood_lies_as_the_shoulders_lie) {
   KCD2S_CHECK(std::fabs(worn[2] - hood.positions[2] + 0.08f) < 0.005f);
   const std::vector<float> hanging = fit(hood, carried, field);
   KCD2S_CHECK(std::fabs(hanging[2] - hood.positions[2] + 0.12f) < 0.005f);
+}
+
+KCD2S_TEST(refit, the_joints_of_a_cloth_go_with_its_simulated_vertices) {
+  // small_skin's second joint is one she lacks and lies on the simulated mesh's second vertex.
+  std::vector<std::uint8_t> bytes = small_skin();
+  const std::size_t bones = 16 + 3 * 16 + 32;
+  const std::size_t second = bones + 584;
+  bytes[second + 312] = 'V';
+  put_f32(bytes, second + 264 + 11 * 4, 1.6f);
+  // Its inverse: turned a quarter about the height axis, so the shift is turned as well.
+  const Matrix34 bind = {0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1.6f};
+  const Matrix34 inverse = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, -1.6f};
+  std::memcpy(&bytes[second + 264], bind.data(), sizeof(bind));
+  std::memcpy(&bytes[second + 216], inverse.data(), sizeof(inverse));
+  const SkinFile his = sphere(0.20f, 24, 48);
+  BodyField field;
+  KCD2S_CHECK(field.build(his, his.joints, his.positions, his.normals));
+  SimulatedMesh simulated;
+  simulated.before = {{0.0f, 0.0f, 1.6f}, {0.0f, 0.02f, 1.6f}};
+  simulated.after = {{0.03f, 0.01f, 1.5f}, {0.0f, 0.0f, 0.0f}};
+  const std::vector<std::uint8_t> fitted =
+      fit_piece(bytes, his.joints, field, FitOptions{}, simulated);
+  SkinFile skin;
+  KCD2S_CHECK(read_skin(fitted, skin));
+  KCD2S_CHECK(skin.joints[0].bind == kIdentity);
+  KCD2S_CHECK(std::fabs(skin.joints[1].bind[3] - 0.03f) < 1e-5f);
+  KCD2S_CHECK(std::fabs(skin.joints[1].bind[7] - 0.01f) < 1e-5f);
+  KCD2S_CHECK(std::fabs(skin.joints[1].bind[11] - 1.5f) < 1e-5f);
+  Matrix34 back{};
+  std::memcpy(back.data(), &fitted[second + 216], sizeof(back));
+  KCD2S_CHECK(std::fabs(back[3] + 0.01f) < 1e-5f);
+  KCD2S_CHECK(std::fabs(back[7] - 0.03f) < 1e-5f);
+  KCD2S_CHECK(std::fabs(back[11] + 1.5f) < 1e-5f);
+
+  // The simulated file itself: each joint goes with its own vertex.
+  SimulatedMesh own;
+  FitOptions options;
+  options.is_simulated = true;
+  KCD2S_CHECK(!fit_piece(bytes, his.joints, field, options, own).empty());
+  KCD2S_CHECK(own.before.size() == 2 && own.after.size() == 2);
 }

@@ -7,7 +7,7 @@
 //   CompiledBones (0x2000)  a 32-byte head, then one 584-byte record per joint: the joint's name
 //                           (256 bytes at + 312), its parent as an offset in records (+ 572, 0
 //                           for the root) and its bind pose in model space as a 3x4 row-major
-//                           matrix (+ 264)
+//                           matrix (+ 264) and its inverse (+ 216)
 //   DataStream (0x1016)     a 24-byte head (flags, stream type, element count, element size, two
 //                           reserved words) and the elements: type 0 positions (3 floats), type 9
 //                           the bone map (4 joint numbers u16 into the file's own joints, then 4
@@ -64,5 +64,9 @@ bool read_skin(const std::vector<std::uint8_t>& bytes, SkinFile& skin);
 // cloth's links as long as they are there; empty when the count differs from the file's.
 std::vector<std::uint8_t> with_positions(const std::vector<std::uint8_t>& bytes,
                                          const SkinFile& skin, const std::vector<float>& positions);
+
+// Moves the bind poses of the file's joints, each by its entry of `shifts` (metres in the model's
+// space), without turning them.
+void move_joints(std::vector<std::uint8_t>& bytes, const std::vector<std::array<float, 3>>& shifts);
 
 }  // namespace kcds::runtime::appearance::refit

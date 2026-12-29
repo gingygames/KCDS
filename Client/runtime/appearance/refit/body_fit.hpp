@@ -121,8 +121,10 @@ class BodyField {
   std::unordered_map<Cell, std::vector<std::size_t>, CellHash> grid_;
   Skin his_;
   Skin hers_;
-  // The way each of his vertices goes with her joints.
+  // The way each of his vertices goes with her joints, and the same thinned out.
   std::vector<std::array<float, 3>> carried_;
+  std::vector<std::array<float, 3>> patch_points_;
+  std::vector<std::array<float, 3>> patch_moves_;
 };
 
 // The piece's positions on her body at rest: `piece` read from its .skin, `carried` from carry()

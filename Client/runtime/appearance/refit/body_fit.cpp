@@ -91,12 +91,14 @@ Vec3 plus(const Vec3& a, const Vec3& b, float share) {
 
 // The cells a body's skin is looked up in, and so how far off it still is found (metres).
 constexpr float kSkinCell = 0.08f;
+// The cubes his body is thinned to for the way of its surface (metres).
+constexpr float kCube = 0.02f;
 // How far what her joints hold is felt in what hangs beside it.
 constexpr float kJoinReach = 0.10f;
-// Bringing vertices out of her skin: the rounds, how far a push is felt beside it and the most one
-// moves a vertex.
-constexpr int kOutRounds = 4;
-constexpr float kOutReach = 0.01f;
+// The patch of skin a vertex's distance from it is measured to (metres).
+constexpr float kSkinPatch = 0.006f;
+// Bringing a vertex out of her skin: the most rounds and the most it moves.
+constexpr int kOutRounds = 3;
 constexpr float kMostOut = 0.05f;
 
 template <class Cell>
@@ -222,6 +224,27 @@ bool BodyField::build(const SkinFile& male_body, const std::vector<Joint>& her_j
     const float size = length(normal);
     normals[vertex] = size > 0.0f ? Vec3{normal[0] / size, normal[1] / size, normal[2] / size}
                                   : Vec3{0.0f, 0.0f, 0.0f};
+  }
+
+  // For the way of the surface one point stands for the vertices in each small cube.
+  std::unordered_map<Cell, std::pair<std::size_t, float>, CellHash> cubes;
+  patch_points_.clear();
+  patch_moves_.clear();
+  for (std::size_t vertex = 0; vertex < count; ++vertex) {
+    const Vec3& p = his_.points[vertex];
+    const Cell cube{int(std::floor(p[0] / kCube)), int(std::floor(p[1] / kCube)),
+                    int(std::floor(p[2] / kCube))};
+    const auto [found, added] = cubes.try_emplace(cube, patch_points_.size(), 0.0f);
+    if (added) {
+      patch_points_.push_back(Vec3{});
+      patch_moves_.push_back(Vec3{});
+    }
+    auto& [index, members] = found->second;
+    members += 1.0f;
+    patch_points_[index] =
+        plus(patch_points_[index], minus(p, patch_points_[index]), 1.0f / members);
+    patch_moves_[index] =
+        plus(patch_moves_[index], minus(carried_[vertex], patch_moves_[index]), 1.0f / members);
   }
 
   // Her body in cells as wide as the tube.
@@ -416,8 +439,8 @@ bool BodyField::Skin::off(const Vec3& point, float& distance, Vec3& normal) cons
     return false;
   }
   const Cell centre = skin_cell<Cell>(point);
+  std::vector<std::pair<float, std::size_t>> near;
   float nearest = kSkinCell;
-  std::size_t found = points.size();
   for (int dx = -1; dx <= 1; ++dx) {
     for (int dy = -1; dy <= 1; ++dy) {
       for (int dz = -1; dz <= 1; ++dz) {
@@ -427,19 +450,32 @@ bool BodyField::Skin::off(const Vec3& point, float& distance, Vec3& normal) cons
         }
         for (const std::size_t vertex : cell->second) {
           const float away = length(minus(points[vertex], point));
-          if (away < nearest) {
-            nearest = away;
-            found = vertex;
-          }
+          nearest = std::min(nearest, away);
+          near.emplace_back(away, vertex);
         }
       }
     }
   }
-  if (found == points.size()) {
+  // The skin's plane there is the mean of the vertices' planes, the nearest ones first, so it turns
+  // evenly as the point goes along.
+  Vec3 sum{};
+  float off = 0.0f;
+  float total = 0.0f;
+  for (const auto& [away, vertex] : near) {
+    const float weight = std::exp((nearest - away) / kSkinPatch);
+    if (away >= kSkinCell || weight < 0.01f) {
+      continue;
+    }
+    sum = plus(sum, normals[vertex], weight);
+    off += weight * dot(minus(point, points[vertex]), normals[vertex]);
+    total += weight;
+  }
+  const float size = length(sum);
+  if (total <= 0.0f || size < 0.3f * total) {
     return false;
   }
-  normal = normals[found];
-  distance = dot(minus(point, points[found]), normal);
+  normal = {sum[0] / size, sum[1] / size, sum[2] / size};
+  distance = off / total;
   return true;
 }
 
@@ -452,7 +488,7 @@ bool BodyField::off_her(const Vec3& point, float& off, Vec3& normal) const {
 }
 
 Vec3 BodyField::surface_move_at(const Vec3& point, float& distance) const {
-  return patch_mean(his_.points, carried_, point, distance);
+  return patch_mean(patch_points_, patch_moves_, point, distance);
 }
 
 namespace {
@@ -515,52 +551,23 @@ std::vector<Vec3> carried_moves(const std::vector<Vec3>& points, const SkinFile&
   return moves;
 }
 
-// Vertices that came out inside her although they lay off him are brought out along her skin's
-// normals, first evenly with their neighbours, then each as far as it still lacks.
-void bring_out(const std::vector<Vec3>& points, const BodyField& field, std::vector<Vec3>& places) {
-  std::vector<float> wanted(points.size(), -1.0f);
-  for (std::size_t vertex = 0; vertex < points.size(); ++vertex) {
-    float off = 0.0f;
-    Vec3 normal;
-    if (field.off_him(points[vertex], off, normal) && off > 0.0f) {
-      wanted[vertex] = std::min(off, field.settings().clearance);
-    }
+// A vertex that came out inside her although it lay off him is brought out along her skin's normal.
+// That depends on nothing but its place, so vertices two pieces share stay together.
+void bring_out(const Vec3& point, const BodyField& field, Vec3& place) {
+  float off = 0.0f;
+  Vec3 normal;
+  if (!field.off_him(point, off, normal) || off <= 0.0f) {
+    return;
   }
-  for (int round = 0; round < kOutRounds; ++round) {
-    std::vector<Vec3> pushed_points;
-    std::vector<Vec3> pushes;
-    std::vector<Vec3> own(points.size(), Vec3{});
-    for (std::size_t vertex = 0; vertex < points.size(); ++vertex) {
-      float off = 0.0f;
-      Vec3 normal;
-      if (wanted[vertex] <= 0.0f || !field.off_her(places[vertex], off, normal) ||
-          off >= wanted[vertex]) {
-        continue;
-      }
-      const float push = std::min(wanted[vertex] - off, kMostOut);
-      own[vertex] = {normal[0] * push, normal[1] * push, normal[2] * push};
-      pushed_points.push_back(places[vertex]);
-      pushes.push_back(own[vertex]);
-    }
-    if (pushes.empty()) {
+  const float wanted = std::min(off, field.settings().clearance);
+  float left = kMostOut;
+  for (int round = 0; round < kOutRounds && left > 0.0f; ++round) {
+    if (!field.off_her(place, off, normal) || off >= wanted) {
       return;
     }
-    if (round + 1 == kOutRounds) {
-      for (std::size_t vertex = 0; vertex < points.size(); ++vertex) {
-        places[vertex] = plus(places[vertex], own[vertex], 1.0f);
-      }
-      return;
-    }
-    std::vector<Vec3> next = places;
-    for (std::size_t vertex = 0; vertex < points.size(); ++vertex) {
-      if (wanted[vertex] <= 0.0f) {
-        continue;
-      }
-      float distance = 0.0f;
-      const Vec3 push = patch_mean(pushed_points, pushes, places[vertex], distance);
-      next[vertex] = plus(places[vertex], push, std::exp(-distance / kOutReach));
-    }
-    places = std::move(next);
+    const float push = std::min(wanted - off, left);
+    place = plus(place, normal, push);
+    left -= push;
   }
 }
 
@@ -589,8 +596,8 @@ std::vector<float> fit(const SkinFile& piece, const Carried& carried, const Body
     }
     const Vec3 on_her = plus(points[vertex], way, 1.0f);
     places[vertex] = plus(on_her, field.move_at(on_her), 1.0f);
+    bring_out(points[vertex], field, places[vertex]);
   }
-  bring_out(points, field, places);
   std::vector<float> out;
   out.reserve(count * 3);
   for (const Vec3& place : places) {

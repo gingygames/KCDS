@@ -15,9 +15,11 @@
 // model of their own beside the original file: kcds_female_<name>.skin on a woman and
 // kcds_male_<name>.skin on a man, the original moved onto that body. Those files are written once
 // as small packs in %TEMP%\kcds-characters\refit (kept for the next start) and mounted as the
-// female skeleton's pack is. The copies are kept for the rest of the game; the gender the piece was
-// made for still wears the piece itself. Head pieces, and any piece whose skin cannot be read or
-// fitted, stay as they are.
+// female skeleton's pack is. A copy of a woman's skirt for a man also hides the waist of the hose
+// under it, as his own tunics do: the groups of body and clothing vertices a component hides are a
+// std::set of shared_ptr at + 40, each group with its name at + 8. The copies are kept for the rest
+// of the game; the gender the piece was made for still wears the piece itself. Head pieces, and any
+// piece whose skin cannot be read or fitted, stay as they are.
 //
 // Engine thread only.
 #pragma once
@@ -35,6 +37,9 @@ struct Natives {
   void* (*allocate)(std::size_t size) = nullptr;  // the game's allocator
   void (*string_init)(void* string) = nullptr;    // an empty CryString in place
   void* (*string_assign)(void* string, const char* text) = nullptr;
+  // Fills a component's set of hiding groups with those named in a text ({ characters, length }, a
+  // space between names), emptied first. Missing: hose shows through a skirt.
+  void (*name_hiding_groups)(void* groups, void* text) = nullptr;
 };
 
 // The genders as a component and the clothing manager's owner say them.

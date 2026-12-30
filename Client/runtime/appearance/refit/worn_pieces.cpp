@@ -36,9 +36,20 @@ constexpr char kSkinCountType[] =
 constexpr std::size_t kGender = 24;
 constexpr std::size_t kGenderSet = 25;
 constexpr std::size_t kFilePath = 32;
+constexpr std::size_t kHidingGroups = 40;
 constexpr std::size_t kElementsBegin = 80;
 constexpr std::size_t kElementsEnd = 88;
 constexpr std::size_t kCloneSlot = 1;
+// std::set as the game's compiler lays it out: the head node, whose parent is the root; a node's
+// links, whether it is the head, and its value.
+constexpr std::size_t kNodeLeft = 0;
+constexpr std::size_t kNodeParent = 8;
+constexpr std::size_t kNodeRight = 16;
+constexpr std::size_t kNodeIsHead = 25;
+constexpr std::size_t kNodeValue = 32;
+constexpr std::size_t kGroupName = 8;
+// The group a man's tunics and coats hide the waist of his hose with.
+constexpr char kHoseWaist[] = "UnderWaistWithoutSplit";
 // C_SkinElement.
 constexpr std::size_t kSkinElementSize = 56;
 constexpr std::size_t kPart = 8;
@@ -58,7 +69,8 @@ constexpr std::size_t kCountSize = 24;
 // The parts refitted: torso, arms, hands, legs, feet, neck (hoods and collars), waist, belt
 // (equipment_part.xml).
 constexpr std::uint32_t kNeck = 10;
-constexpr std::uint32_t kBodyParts[] = {2, 3, 4, 5, 6, kNeck, 11, 12};
+constexpr std::uint32_t kWaist = 11;
+constexpr std::uint32_t kBodyParts[] = {2, 3, 4, 5, 6, kNeck, kWaist, 12};
 
 constexpr char kCharacters[] = "Objects/characters/";
 constexpr char kMaleBody[] = "Objects/characters/humans/male/body/male_body.skin";
@@ -361,6 +373,30 @@ bool fit_element(Direction& direction, const std::string& file_path, const std::
   return true;
 }
 
+// The names of the groups in a subtree of a component's set, a space after each.
+std::string group_names(const void* node) {
+  if (!node || read<std::uint8_t>(node, kNodeIsHead) != 0) {
+    return {};
+  }
+  const auto* group = read<const void*>(node, kNodeValue);
+  return group_names(read<const void*>(node, kNodeLeft)) + text_of(group, kGroupName) + " " +
+         group_names(read<const void*>(node, kNodeRight));
+}
+
+void hide_hose_waist(void* component) {
+  if (!natives.name_hiding_groups) {
+    return;
+  }
+  const auto* head = read<const void*>(component, kHidingGroups);
+  const std::string names = group_names(read<const void*>(head, kNodeParent)) + kHoseWaist;
+  struct {
+    const char* characters;
+    std::size_t length;
+  } text{names.c_str(), names.size()};
+  natives.name_hiding_groups(static_cast<std::uint8_t*>(component) + kHidingGroups, &text);
+  log_line("REFIT %s hides: %s", text_of(component, kFilePath), names.c_str());
+}
+
 // The fitted copy of `component`; an empty one when nothing of it is refitted.
 Fitted make_fitted(Direction& direction, void* component) {
   Fitted result;
@@ -370,6 +406,7 @@ Fitted make_fitted(Direction& direction, void* component) {
     void* shared[2];
   };
   std::vector<Swap> swaps;
+  bool skirt = false;
   auto* begin = read<std::uint8_t*>(component, kElementsBegin);
   auto* end = read<std::uint8_t*>(component, kElementsEnd);
   std::size_t index = 0;
@@ -390,6 +427,7 @@ Fitted make_fitted(Direction& direction, void* component) {
       continue;
     }
     swaps.push_back(swap);
+    skirt = skirt || read<std::uint32_t>(element, kPart) == kWaist;
   }
   if (swaps.empty()) {
     return result;
@@ -409,6 +447,9 @@ Fitted make_fitted(Direction& direction, void* component) {
     }
     // The copy's entry held the original element; that reference is left to the original.
     std::memcpy(entry, swap.shared, sizeof(swap.shared));
+  }
+  if (skirt && direction.made_for == kFemale) {
+    hide_hose_waist(clone[0]);
   }
   result.shared[0] = clone[0];
   result.shared[1] = clone[1];

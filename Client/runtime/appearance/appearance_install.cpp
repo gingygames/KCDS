@@ -94,6 +94,10 @@ void install_appearance_guards(const kcds::runtime::book::Natives& natives) {
                      "05 ?? ?? ?? ?? 48 8D 54 24 38 45 33 C0 FF D0"));
   pieces.string_init = reinterpret_cast<void (*)(void*)>(natives.string_init);
   pieces.string_assign = reinterpret_cast<void* (*)(void*, const char*)>(natives.string_assign);
+  pieces.name_hiding_groups = reinterpret_cast<void (*)(void*, void*)>(resolve_unique(
+      "ClothingHidingGroupsByName",
+      "48 89 5C 24 18 48 89 74 24 20 55 48 8D 6C 24 A9 48 81 EC 90 00 00 00 48 8B 05 ?? ?? ?? ?? "
+      "48 33 C4 48 89 45 4F 48 8B F1 48 8B DA 48 8D 4D E7 E8 ?? ?? ?? ?? 48 8B CE E8"));
   const bool refit = kcds::runtime::appearance::refit::pieces::install(pieces, log);
   log("APPEARANCE refit of the other gender's pieces %s", refit ? "installed" : "unavailable");
   kcds::runtime::appearance::components::Natives components;

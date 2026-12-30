@@ -19,8 +19,8 @@
 // Not everything goes with its joints. The joints of simulated cloth, straps and pouches are none
 // of hers: what hangs on them goes as the body's surface beside it goes, and joins what her joints
 // hold without a step. A hood or a collar lying on the shoulders goes with them too, not with the
-// joints of the spine inside. Last, a vertex that lay on or off his skin and came out inside hers
-// is brought out again.
+// joints of the spine inside. Last, what came to lie inside her skin or barely off it is brought
+// out, layers in the order they had on him.
 #pragma once
 
 #include <array>
@@ -55,8 +55,13 @@ struct FieldSettings {
   // the second distance on.
   float lying = 0.04f;
   float hanging = 0.12f;
-  // A vertex that came out inside her keeps the distance it had off him, at most this much of it.
+  // How far off her what lay on him comes to lie at least: `least` for cloth that lay `sunk` inside
+  // his skin, growing evenly to `clearance` for cloth that lay as far off him. Cloth lies inside
+  // the skin where the game hides the body under it, which it does only on those the piece is made
+  // for.
   float clearance = 0.01f;
+  float least = 0.006f;
+  float sunk = 0.03f;
 };
 
 class BodyField {

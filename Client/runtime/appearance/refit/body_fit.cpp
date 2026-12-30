@@ -551,24 +551,36 @@ std::vector<Vec3> carried_moves(const std::vector<Vec3>& points, const SkinFile&
   return moves;
 }
 
-// A vertex that came out inside her although it lay off him is brought out along her skin's normal.
+// How far off her skin a vertex is to lie at least that lay `off` his: more for one that lay
+// further out, so layers keep their order.
+float least_off(float off, const FieldSettings& settings) {
+  const float share = (off + settings.sunk) / (settings.clearance + settings.sunk);
+  return settings.least + (settings.clearance - settings.least) * std::clamp(share, 0.0f, 1.0f);
+}
+
+// A vertex that lies too near to her skin or inside it is brought out along the skin's normal; the
+// deeper it lay inside him, past `sunk`, the less, down to nothing (the inside of a thick piece).
 // That depends on nothing but its place, so vertices two pieces share stay together.
 void bring_out(const Vec3& point, const BodyField& field, Vec3& place) {
+  const FieldSettings& settings = field.settings();
   float off = 0.0f;
   Vec3 normal;
-  if (!field.off_him(point, off, normal) || off <= 0.0f) {
+  if (!field.off_him(point, off, normal)) {
     return;
   }
-  const float wanted = std::min(off, field.settings().clearance);
+  const float wanted = least_off(off, settings);
+  const float whole = std::clamp(2.0f + off / settings.sunk, 0.0f, 1.0f);
+  Vec3 out = place;
   float left = kMostOut;
   for (int round = 0; round < kOutRounds && left > 0.0f; ++round) {
-    if (!field.off_her(place, off, normal) || off >= wanted) {
-      return;
+    if (!field.off_her(out, off, normal) || off >= wanted) {
+      break;
     }
     const float push = std::min(wanted - off, left);
-    place = plus(place, normal, push);
+    out = plus(out, normal, push);
     left -= push;
   }
+  place = plus(place, minus(out, place), whole);
 }
 
 }  // namespace

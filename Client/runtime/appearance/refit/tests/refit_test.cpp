@@ -385,9 +385,37 @@ KCD2S_TEST(refit, nothing_that_lay_off_him_ends_inside_her) {
       KCD2S_CHECK(radius > 0.133f);
     }
     if (height < 0.3f || height > 0.7f) {
-      KCD2S_CHECK(std::fabs(radius - 0.105f) < 0.004f);
+      KCD2S_CHECK(std::fabs(radius - 0.105f) < 0.006f);
     }
   }
+}
+
+KCD2S_TEST(refit, a_piece_tighter_than_the_hidden_body_comes_out_in_order) {
+  const SkinFile hers = column(0.10f);
+  const SkinFile his = column(0.12f);
+  BodyField field;
+  KCD2S_CHECK(field.build(hers, hers.joints, his.positions, his.normals));
+  // The body she hides under the dress stands out 2 cm through its lining and 1 cm through the
+  // rest.
+  float before = 0.12f;
+  for (const float radius : {0.08f, 0.09f, 0.105f}) {
+    const SkinFile layer = column(radius);
+    const std::vector<float> fitted = fit(layer, carry(layer.joints, hers.joints), field);
+    float nearest = 1.0f;
+    float farthest = 0.0f;
+    for (std::size_t vertex = 0; vertex < fitted.size() / 3; ++vertex) {
+      const float off = std::hypot(fitted[vertex * 3], fitted[vertex * 3 + 1]);
+      nearest = std::min(nearest, off);
+      farthest = std::max(farthest, off);
+    }
+    KCD2S_CHECK(nearest > before);
+    before = farthest;
+  }
+  KCD2S_CHECK(before < 0.14f);
+  // What lies deep inside stays there.
+  const SkinFile inside = column(0.03f);
+  const std::vector<float> fitted = fit(inside, carry(inside.joints, hers.joints), field);
+  KCD2S_CHECK(std::hypot(fitted[0], fitted[1]) < 0.06f);
 }
 
 KCD2S_TEST(refit, a_hood_lies_as_the_shoulders_lie) {

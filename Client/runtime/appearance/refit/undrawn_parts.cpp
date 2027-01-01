@@ -106,7 +106,7 @@ std::int32_t decrement_counter(void* count, std::size_t offset) {
 #endif
 
 void call(void* count, std::size_t slot) {
-  const auto* const* vtable = read<const CountCall*>(count, 0);
+  const auto* vtable = read<const CountCall*>(count, 0);
   vtable[slot](count);
 }
 
